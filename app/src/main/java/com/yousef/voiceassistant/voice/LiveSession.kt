@@ -68,6 +68,18 @@ class LiveSession(
         ws.send(msg.toString())
     }
 
+    /** Sends one typed turn; used by the CI smoke test because an emulator has no microphone. */
+    fun sendTextTurn(text: String) {
+        val ws = socket ?: return
+        val msg = JSONObject().put(
+            "clientContent",
+            JSONObject()
+                .put("turns", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", text)))))
+                .put("turnComplete", true),
+        )
+        ws.send(msg.toString())
+    }
+
     fun close() {
         try { socket?.close(1000, "bye") } catch (_: Throwable) {}
         socket = null

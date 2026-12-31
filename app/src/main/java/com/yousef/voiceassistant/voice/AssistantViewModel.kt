@@ -16,6 +16,7 @@ import com.yousef.voiceassistant.data.Settings
 import com.yousef.voiceassistant.net.Backend
 import com.yousef.voiceassistant.net.Msg
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -386,18 +387,19 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** CI smoke test hook: runs one full turn from text, skipping the microphone. */
+    /** CI smoke test hook: runs one full turn, and on the live path measures first audio. */
     fun simulate() {
         viewModelScope.launch {
             if (busy) return@launch
             busy = true
-            val started = System.currentTimeMillis()
             try {
+                if (cfg.liveMode && simulateLive()) return@launch
+                val started = System.currentTimeMillis()
                 val userText = "عرفني بنفسك في جملة قصيرة"
                 _ui.update { it.copy(phase = Phase.THINKING, userText = userText, replyText = "", emotion = Emotion.THINKING) }
                 history.add(Msg("user", userText))
                 runTurn(started)
-                Log.i("SIMULATE", "SIMULATE reply=\"" + _ui.value.replyText + "\" emotion=" + _ui.value.emotion.id +
+                Log.i("SIMULATE", "SIMULATE fallback reply=\"" + _ui.value.replyText + "\" emotion=" + _ui.value.emotion.id +
                     " ms=" + (System.currentTimeMillis() - started))
                 Log.i("SIMULATE", "SIMULATE spoken_ok")
             } catch (t: Throwable) {
@@ -407,6 +409,63 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { it.copy(phase = Phase.LISTENING) }
             }
         }
+    }
+
+    private suspend fun simulateLive(): Boolean {
+        val credential = liveCredential() ?: return false
+        val t0 = System.currentTimeMillis()
+        var firstAudio = 0L
+        var totalBytes = 0
+        val done = CompletableDeferred<Unit>()
+        val player = PcmPlayer(24000) { lvl -> _ui.update { it.copy(level = lvl) } }
+        player.start(viewModelScope)
+        var sess: LiveSession? = null
+        sess = LiveSession(
+            credential = credential.first,
+            useAccessToken = credential.second,
+            model = credential.third,
+            language = cfg.language,
+        ) { ev ->
+            when (ev) {
+                is LiveEvent.Ready -> {
+                    Log.i("SIMULATE", "SIMULATE live ready_ms=" + (System.currentTimeMillis() - t0))
+                    _ui.update { it.copy(phase = Phase.SPEAKING) }
+                    sess?.sendTextTurn("عرفني بنفسك في جملة قصيرة")
+                }
+                is LiveEvent.Audio -> {
+                    if (firstAudio == 0L) {
+                        firstAudio = System.currentTimeMillis() - t0
+                        Log.i("SIMULATE", "SIMULATE live first_audio_ms=" + firstAudio)
+                    }
+                    totalBytes += ev.pcm.size
+                    player.write(ev.pcm)
+                }
+                is LiveEvent.Interrupted -> Log.i("SIMULATE", "SIMULATE live interrupted")
+                is LiveEvent.Transcript -> if (!ev.fromUser) {
+                    _ui.update { it.copy(replyText = ev.text, emotion = Emotion.guess(ev.text)) }
+                }
+                is LiveEvent.TurnComplete -> {
+                    Log.i("SIMULATE", "SIMULATE live turn_complete_ms=" + (System.currentTimeMillis() - t0) + " audio_bytes=" + totalBytes)
+                    done.complete(Unit)
+                }
+                is LiveEvent.Failure -> {
+                    Log.i("SIMULATE", "SIMULATE live FAIL " + ev.message)
+                    done.complete(Unit)
+                }
+                is LiveEvent.Closed -> done.complete(Unit)
+            }
+        }
+        val connected = sess.connect()
+        if (!connected) {
+            sess.close()
+            player.stop()
+            return false
+        }
+        withTimeoutOrNull(20_000) { done.await() }
+        sess.close()
+        player.stop()
+        Log.i("SIMULATE", "SIMULATE live done first_audio_ms=" + firstAudio + " total_audio_bytes=" + totalBytes)
+        return firstAudio > 0
     }
 
     override fun onCleared() {
