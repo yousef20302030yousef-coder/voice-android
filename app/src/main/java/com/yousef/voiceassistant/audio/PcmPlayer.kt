@@ -111,6 +111,6 @@ class PcmPlayer(
         }
         if (n == 0) return 0f
         val rms = sqrt(sum / n) / 32768.0
-        return (rms * 3.2).coerceIn(0f, 1f).toFloat()
+        return (rms * 3.2).coerceIn(0.0, 1.0).toFloat()
     }
 }
