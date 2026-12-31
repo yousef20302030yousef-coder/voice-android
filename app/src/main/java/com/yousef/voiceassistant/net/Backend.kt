@@ -30,14 +30,19 @@ class Backend(private val cfg: Cfg) {
     private fun url(path: String) = cfg.baseUrl.trimEnd('/') + path
 
     suspend fun health(): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val req = Request.Builder().url(url("/api/health"))
-                .header("x-app-pass", cfg.pass)
-                .get().build()
-            client.newCall(req).execute().use { it.isSuccessful }
-        } catch (t: Throwable) {
-            false
+        for (attempt in 0 until 2) {
+            try {
+                val req = Request.Builder().url(url("/api/health"))
+                    .header("x-app-pass", cfg.pass)
+                    .get().build()
+                val ok = client.newCall(req).execute().use { it.isSuccessful }
+                if (ok) return@withContext true
+            } catch (t: Throwable) {
+                // retry once
+            }
+            kotlinx.coroutines.delay(1200)
         }
+        false
     }
 
     suspend fun chat(history: List<Msg>, search: Boolean): ChatReply = withContext(Dispatchers.IO) {
