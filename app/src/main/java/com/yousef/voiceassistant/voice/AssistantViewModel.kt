@@ -59,6 +59,9 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private var speaking = false
 
     @Volatile
+    private var chunkRouteReady: Boolean? = null
+
+    @Volatile
     private var player: MediaPlayer? = null
 
     init {
@@ -180,7 +183,15 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         playbackJob = viewModelScope.launch(Dispatchers.IO) {
             speaking = true
             engine.setSpeakingGate(true)
-            var deviceMode = cfg.ttsMode == "device"
+            val routeReady = when {
+                cfg.ttsMode == "device" -> false
+                cfg.ttsMode == "server" -> true
+                else -> {
+                    if (chunkRouteReady == null) chunkRouteReady = backend.probeChunkEndpoint()
+                    chunkRouteReady == true
+                }
+            }
+            var deviceMode = !routeReady
             var first = true
             try {
                 for (s in sentences) {
@@ -189,7 +200,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                         tts.speak(s)
                         continue
                     }
-                    val budget = if (first && cfg.ttsMode == "auto") 900L else 12_000L
+                    val budget = if (first) 900L else 12_000L
                     val audio = withTimeoutOrNull(budget) {
                         runCatching { backend.ttsChunk(s, emotionNow) }.getOrNull()
                     }

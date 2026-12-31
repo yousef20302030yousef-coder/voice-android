@@ -144,6 +144,21 @@ class Backend(private val cfg: Cfg) {
     }
 
 
+
+    /** Cheap check for the chunked-TTS route: 404 means it is not deployed yet. */
+    suspend fun probeChunkEndpoint(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().put("text", "").put("emotion", "calm").toString()
+            val req = Request.Builder().url(url(cfg.ttsPath.ifBlank { "/api/tts-chunk" }))
+                .header("x-app-pass", cfg.pass)
+                .post(body.toRequestBody(json))
+                .build()
+            client.newCall(req).execute().use { it.code != 404 && it.code != 405 }
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
     /**
      * One sentence of speech. Uses the chunk endpoint when the backend has it and
      * falls back to /api/tts, accepting either raw audio bytes or the JSON+base64 shape.
