@@ -205,7 +205,7 @@ private fun SettingsDialog(initial: Cfg, onDismiss: () -> Unit, onSave: (Cfg) ->
     var key by remember { mutableStateOf(initial.geminiKey) }
     var model by remember { mutableStateOf(initial.geminiModel) }
     var search by remember { mutableStateOf(initial.search) }
-    var serverTts by remember { mutableStateOf(initial.ttsMode == "server") }
+    var serverTts by remember { mutableStateOf(initial.ttsMode != "device") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -252,11 +252,11 @@ private fun SettingsDialog(initial: Cfg, onDismiss: () -> Unit, onSave: (Cfg) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(checked = serverTts, onCheckedChange = { serverTts = it })
                     Spacer(Modifier.width(10.dp))
-                    Text("صوت أعلى جودة (أبطأ)", fontSize = 14.sp)
+                    Text("صوت احترافي من السيرفر (مع رجوع تلقائي لصوت الجهاز)", fontSize = 14.sp)
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "صوت الجهاز هو الافتراضي لأنه أسرع. لو الشبكة وقعت هيشتغل صوت الجهاز برضه.",
+                    text = "لو السيرفر رجّع أول جملة بسرعة هيتشغل صوته، وإلا التطبيق هيحوّل على صوت الجهاز فورًا.",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.secondary,
                 )
@@ -271,7 +271,7 @@ private fun SettingsDialog(initial: Cfg, onDismiss: () -> Unit, onSave: (Cfg) ->
                         geminiKey = key,
                         geminiModel = model,
                         search = search,
-                        ttsMode = if (serverTts) "server" else "device",
+                        ttsMode = if (serverTts) "auto" else "device",
                     ),
                 )
             }) { Text("حفظ") }

@@ -80,6 +80,42 @@ class Backend(private val cfg: Cfg) {
         }
     }
 
+
+    /**
+     * One sentence of speech. Uses the chunk endpoint when the backend has it and
+     * falls back to /api/tts, accepting either raw audio bytes or the JSON+base64 shape.
+     */
+    suspend fun ttsChunk(text: String, emotion: Emotion): ByteArray = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("text", text).put("emotion", emotion.id).toString()
+        val paths = listOf(cfg.ttsPath.ifBlank { "/api/tts-chunk" }, "/api/tts").distinct()
+        var lastError: String = "tts_chunk_failed"
+        for (path in paths) {
+            val req = Request.Builder().url(url(path))
+                .header("x-app-pass", cfg.pass)
+                .post(body.toRequestBody(json))
+                .build()
+            try {
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) {
+                        lastError = "tts_http_${res.code}"
+                        return@use
+                    }
+                    val bytes = res.body?.bytes() ?: return@use
+                    if (bytes.isEmpty()) return@use
+                    if (bytes[0] == '{'.code.toByte()) {
+                        val audio = JSONObject(String(bytes)).optString("audio", "")
+                        if (audio.isNotBlank()) return@withContext android.util.Base64.decode(audio, android.util.Base64.DEFAULT)
+                    } else {
+                        return@withContext bytes
+                    }
+                }
+            } catch (t: Throwable) {
+                lastError = t.message ?: "tts_error"
+            }
+        }
+        throw BackendException(lastError)
+    }
+
     suspend fun tts(text: String, emotion: Emotion): ByteArray = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("text", text)

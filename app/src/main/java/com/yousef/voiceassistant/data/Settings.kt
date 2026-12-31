@@ -7,7 +7,8 @@ data class Cfg(
     val pass: String = DEFAULT_PASS,
     val geminiKey: String = "",
     val geminiModel: String = "gemini-2.5-flash-lite",
-    val ttsMode: String = "device", // device | server
+    val ttsMode: String = "auto", // auto | device | server
+    val ttsPath: String = "/api/tts-chunk",
     val search: Boolean = false,
     val language: String = "ar-EG",
 ) {
@@ -25,7 +26,8 @@ class Settings(ctx: Context) {
         pass = sp.getString("pass", Cfg.DEFAULT_PASS) ?: Cfg.DEFAULT_PASS,
         geminiKey = sp.getString("geminiKey", "") ?: "",
         geminiModel = sp.getString("geminiModel", "gemini-2.5-flash-lite") ?: "gemini-2.5-flash-lite",
-        ttsMode = sp.getString("ttsMode", "device") ?: "device",
+        ttsMode = sp.getString("ttsMode", "auto") ?: "auto",
+        ttsPath = sp.getString("ttsPath", "/api/tts-chunk") ?: "/api/tts-chunk",
         search = sp.getBoolean("search", false),
         language = sp.getString("language", "ar-EG") ?: "ar-EG",
     )
@@ -37,6 +39,7 @@ class Settings(ctx: Context) {
             .putString("geminiKey", c.geminiKey.trim())
             .putString("geminiModel", c.geminiModel.trim())
             .putString("ttsMode", c.ttsMode)
+            .putString("ttsPath", c.ttsPath)
             .putBoolean("search", c.search)
             .putString("language", c.language.trim())
             .apply()

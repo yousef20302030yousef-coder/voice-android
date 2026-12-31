@@ -15,7 +15,11 @@ import com.yousef.voiceassistant.net.Backend
 import com.yousef.voiceassistant.net.ChatReply
 import com.yousef.voiceassistant.net.GeminiBrain
 import com.yousef.voiceassistant.net.Msg
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import kotlin.coroutines.resume
 
 enum class Phase { IDLE, LISTENING, TRANSCRIBING, THINKING, SPEAKING, ERROR }
 
@@ -54,6 +59,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private val history = mutableListOf<Msg>()
     private var busy = false
     private var speaking = false
+    private var playbackJob: Job? = null
+
+    @Volatile
+    private var player: MediaPlayer? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) { backend.health() }
@@ -83,6 +92,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         listenJob = null
         engine.stop()
         tts.stop()
+        stopPlayback()
         speaking = false
         _ui.update { it.copy(micOn = false, phase = Phase.IDLE, level = 0f) }
     }
@@ -104,6 +114,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         speaking = false
         engine.setSpeakingGate(false)
         tts.stop()
+        stopPlayback()
         _ui.update { it.copy(phase = Phase.LISTENING, emotion = Emotion.CALM) }
     }
 
@@ -168,39 +179,103 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun speak(reply: ChatReply) {
-        if (cfg.ttsMode == "server") {
-            val audio = try {
-                withContext(Dispatchers.IO) { backend.tts(reply.reply, reply.emotion) }
-            } catch (t: Throwable) {
-                null
-            }
-            if (audio != null && playWav(audio)) return
+        val sentences = splitSentences(reply.reply)
+        if (cfg.ttsMode == "device" || sentences.isEmpty()) {
+            speakOnDevice(reply.reply)
+            return
         }
-        tts.prepare(cfg.language)
-        tts.speak(reply.reply)
+        // auto: give the server one short window for the first sentence, then fall back to the device voice
+        val budget = if (cfg.ttsMode == "auto") 900L else 12_000L
+        val firstAudio = withTimeoutOrNull(budget) {
+            runCatching { backend.ttsChunk(sentences[0], reply.emotion) }.getOrNull()
+        }
+        if (firstAudio == null || firstAudio.isEmpty()) {
+            speakOnDevice(reply.reply)
+            return
+        }
+        playChunked(firstAudio, sentences.drop(1), reply.emotion)
     }
 
-    private suspend fun playWav(bytes: ByteArray): Boolean {
-        val file = File(getApplication<Application>().cacheDir, "reply_${System.currentTimeMillis()}.wav")
+    private suspend fun speakOnDevice(text: String) {
+        tts.prepare(cfg.language)
+        tts.speak(text)
+    }
+
+    /** Plays the first sentence, then keeps fetching the rest while audio is already playing. */
+    private suspend fun playChunked(first: ByteArray, rest: List<String>, emotion: Emotion) {
+        val channel = Channel<ByteArray>(Channel.UNLIMITED)
+        val fetchJob = viewModelScope.launch(Dispatchers.IO) {
+            channel.send(first)
+            for (s in rest) {
+                if (!isActive) break
+                val bytes = runCatching { backend.ttsChunk(s, emotion) }.getOrNull() ?: continue
+                channel.send(bytes)
+            }
+            channel.close()
+        }
+        playbackJob = fetchJob
+        try {
+            for (audio in channel) {
+                if (!playFile(audio)) break
+            }
+        } finally {
+            fetchJob.cancel()
+        }
+    }
+
+    private suspend fun playFile(bytes: ByteArray): Boolean {
+        val file = File(getApplication<Application>().cacheDir, "chunk_" + System.nanoTime() + ".wav")
         return try {
             file.writeBytes(bytes)
             withContext(Dispatchers.Main) {
-                val player = MediaPlayer()
-                val done = CompletableDeferred<Unit>()
-                player.setDataSource(file.absolutePath)
-                player.setOnCompletionListener { done.complete(Unit) }
-                player.setOnErrorListener { _, _, _ -> done.complete(Unit); true }
-                player.prepare()
-                player.start()
-                withTimeoutOrNull(120_000) { done.await() }
-                try { player.release() } catch (_: Throwable) {}
-                true
+                suspendCancellableCoroutine { cont: CancellableContinuation<Boolean> ->
+                    val mp = MediaPlayer()
+                    player = mp
+                    mp.setDataSource(file.absolutePath)
+                    mp.setOnCompletionListener { if (cont.isActive) cont.resume(true) }
+                    mp.setOnErrorListener { _, _, _ ->
+                        if (cont.isActive) cont.resume(false)
+                        true
+                    }
+                    mp.prepare()
+                    mp.start()
+                    cont.invokeOnCancellation {
+                        try { mp.stop() } catch (_: Throwable) {}
+                        try { mp.release() } catch (_: Throwable) {}
+                        if (player === mp) player = null
+                    }
+                }
             }
         } catch (t: Throwable) {
             false
         } finally {
             file.delete()
         }
+    }
+
+    private fun stopPlayback() {
+        playbackJob?.cancel()
+        playbackJob = null
+        val p = player
+        player = null
+        try { p?.stop() } catch (_: Throwable) {}
+        try { p?.release() } catch (_: Throwable) {}
+    }
+
+    /** Splits a reply into speakable sentences so the first one can start early. */
+    private fun splitSentences(text: String): List<String> {
+        val parts = text.split(Regex("(?<=[.!?؟،\n])\\s+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val out = ArrayList<String>()
+        for (p in parts) {
+            if (out.isNotEmpty() && out.last().length < 24) {
+                out[out.size - 1] = out.last() + " " + p
+            } else {
+                out.add(p)
+            }
+        }
+        return out.take(12)
     }
 
     private fun friendly(t: Throwable): String = when {
