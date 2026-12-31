@@ -9,6 +9,9 @@ data class Cfg(
     val geminiModel: String = "gemini-2.5-flash-lite",
     val ttsMode: String = "auto", // auto | device | server
     val ttsPath: String = "/api/tts-chunk",
+    val liveMode: Boolean = true,
+    val livePath: String = "/api/live-token",
+    val liveModel: String = "gemini-4-live",
     val search: Boolean = false,
     val language: String = "ar-EG",
 ) {
@@ -28,6 +31,9 @@ class Settings(ctx: Context) {
         geminiModel = sp.getString("geminiModel", "gemini-2.5-flash-lite") ?: "gemini-2.5-flash-lite",
         ttsMode = sp.getString("ttsMode", "auto") ?: "auto",
         ttsPath = sp.getString("ttsPath", "/api/tts-chunk") ?: "/api/tts-chunk",
+        liveMode = sp.getBoolean("liveMode", true),
+        livePath = sp.getString("livePath", "/api/live-token") ?: "/api/live-token",
+        liveModel = sp.getString("liveModel", "gemini-4-live") ?: "gemini-4-live",
         search = sp.getBoolean("search", false),
         language = sp.getString("language", "ar-EG") ?: "ar-EG",
     )
@@ -40,6 +46,9 @@ class Settings(ctx: Context) {
             .putString("geminiModel", c.geminiModel.trim())
             .putString("ttsMode", c.ttsMode)
             .putString("ttsPath", c.ttsPath)
+            .putBoolean("liveMode", c.liveMode)
+            .putString("livePath", c.livePath)
+            .putString("liveModel", c.liveModel)
             .putBoolean("search", c.search)
             .putString("language", c.language.trim())
             .apply()

@@ -129,6 +129,40 @@ class Backend(private val cfg: Cfg) {
             }
         }
 
+
+    /**
+     * Asks the backend for a short-lived Live API token, so the Gemini key never
+     * lives on the phone. Returns (credential, isEphemeralToken, model) or null.
+     */
+    suspend fun liveToken(): Triple<String, Boolean, String>? = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().put("model", "gemini-4-live").toString()
+            val req = Request.Builder().url(url(cfg.livePath.ifBlank { "/api/live-token" }))
+                .header("x-app-pass", cfg.pass)
+                .post(body.toRequestBody(json))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext null
+                val text = res.body?.string().orEmpty()
+                val o = try { JSONObject(text) } catch (t: Throwable) { return@withContext null }
+                val token = firstNonBlank(
+                    o.optString("token", ""),
+                    o.optString("access_token", ""),
+                    o.optString("accessToken", ""),
+                    o.optString("name", ""),
+                    o.optString("key", ""),
+                )
+                if (token.isBlank()) return@withContext null
+                val model = o.optString("model", "gemini-4-live").ifBlank { "gemini-4-live" }
+                Triple(token, true, model)
+            }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    private fun firstNonBlank(vararg values: String): String = values.firstOrNull { it.isNotBlank() } ?: ""
+
     suspend fun stt(wav: ByteArray): String = withContext(Dispatchers.IO) {
         val b64 = android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)
         val body = JSONObject().put("audio", b64).put("mime", "audio/wav").toString()

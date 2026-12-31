@@ -206,6 +206,7 @@ private fun SettingsDialog(initial: Cfg, onDismiss: () -> Unit, onSave: (Cfg) ->
     var model by remember { mutableStateOf(initial.geminiModel) }
     var search by remember { mutableStateOf(initial.search) }
     var serverTts by remember { mutableStateOf(initial.ttsMode != "device") }
+    var liveMode by remember { mutableStateOf(initial.liveMode) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -250,6 +251,11 @@ private fun SettingsDialog(initial: Cfg, onDismiss: () -> Unit, onSave: (Cfg) ->
                     Text("بحث في الإنترنت", fontSize = 14.sp)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = liveMode, onCheckedChange = { liveMode = it })
+                    Spacer(Modifier.width(10.dp))
+                    Text("المساعد المباشر (Gemini Live)", fontSize = 14.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(checked = serverTts, onCheckedChange = { serverTts = it })
                     Spacer(Modifier.width(10.dp))
                     Text("صوت احترافي من السيرفر (مع رجوع تلقائي لصوت الجهاز)", fontSize = 14.sp)
@@ -272,6 +278,7 @@ private fun SettingsDialog(initial: Cfg, onDismiss: () -> Unit, onSave: (Cfg) ->
                         geminiModel = model,
                         search = search,
                         ttsMode = if (serverTts) "auto" else "device",
+                        liveMode = liveMode,
                     ),
                 )
             }) { Text("حفظ") }

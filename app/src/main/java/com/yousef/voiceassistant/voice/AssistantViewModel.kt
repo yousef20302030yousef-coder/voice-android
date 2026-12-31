@@ -7,6 +7,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.yousef.voiceassistant.audio.AudioEngine
 import com.yousef.voiceassistant.audio.AudioEvent
+import com.yousef.voiceassistant.audio.PcmPlayer
+import com.yousef.voiceassistant.audio.PcmStreamer
 import com.yousef.voiceassistant.audio.Wav
 import com.yousef.voiceassistant.data.Cfg
 import com.yousef.voiceassistant.data.Emotion
@@ -54,6 +56,12 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private var listenJob: Job? = null
     private var playbackJob: Job? = null
     private var chatJob: Job? = null
+    private var liveSession: LiveSession? = null
+    private var pcmStreamer: PcmStreamer? = null
+    private var pcmPlayer: PcmPlayer? = null
+    private var liveReply = StringBuilder()
+    private var liveUser = StringBuilder()
+    private var liveSpeechRun = 0
     private val history = mutableListOf<Msg>()
     private var busy = false
     private var speaking = false
@@ -81,15 +89,96 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     fun start() {
         if (listenJob != null) return
         _ui.update { it.copy(micOn = true, phase = Phase.LISTENING, error = null) }
-        engine.start(viewModelScope)
         listenJob = viewModelScope.launch {
+            if (cfg.liveMode && startLive()) return@launch
+            engine.start(viewModelScope)
             engine.stream.collect { ev -> handle(ev) }
+        }
+    }
+
+    /**
+     * Opens the Gemini Live duplex session: mic frames stream up, native audio comes
+     * down the same socket, and the server cuts its own turn when the user speaks.
+     */
+    private suspend fun startLive(): Boolean {
+        val credential = liveCredential() ?: return false
+        val player = PcmPlayer(24000) { lvl -> _ui.update { it.copy(level = lvl) } }
+        player.start(viewModelScope)
+        val session = LiveSession(
+            credential = credential.first,
+            useAccessToken = credential.second,
+            model = credential.third,
+            language = cfg.language,
+        ) { ev -> onLiveEvent(ev, player) }
+        if (!session.connect()) {
+            session.close()
+            player.stop()
+            return false
+        }
+        liveSession = session
+        pcmPlayer = player
+        liveReply = StringBuilder()
+        liveUser = StringBuilder()
+        val streamer = PcmStreamer()
+        pcmStreamer = streamer
+        streamer.start(
+            scope = viewModelScope,
+            onFrame = { bytes, level ->
+                session.sendAudio(bytes)
+                if (player.speaking) {
+                    // local barge-in in case the server is slow to flag it
+                    if (level > 0.55f) liveSpeechRun++ else liveSpeechRun = 0
+                    if (liveSpeechRun >= 5) {
+                        liveSpeechRun = 0
+                        player.flush()
+                        _ui.update { it.copy(phase = Phase.LISTENING, emotion = Emotion.CALM) }
+                    }
+                } else {
+                    _ui.update { it.copy(level = level) }
+                }
+            },
+            onError = { msg -> _ui.update { it.copy(phase = Phase.ERROR, error = msg) } },
+        )
+        _ui.update { it.copy(phase = Phase.LISTENING) }
+        return true
+    }
+
+    private suspend fun liveCredential(): Triple<String, Boolean, String>? {
+        if (cfg.geminiKey.isNotBlank()) return Triple(cfg.geminiKey, false, cfg.liveModel.ifBlank { "gemini-4-live" })
+        return backend.liveToken()
+    }
+
+    private fun onLiveEvent(ev: LiveEvent, player: PcmPlayer) {
+        when (ev) {
+            is LiveEvent.Ready -> _ui.update { it.copy(phase = Phase.LISTENING) }
+            is LiveEvent.Audio -> {
+                player.write(ev.pcm)
+                if (_ui.value.phase != Phase.SPEAKING) _ui.update { it.copy(phase = Phase.SPEAKING) }
+            }
+            is LiveEvent.Interrupted -> {
+                player.flush()
+                _ui.update { it.copy(phase = Phase.LISTENING, emotion = Emotion.CALM) }
+            }
+            is LiveEvent.TurnComplete -> _ui.update { it.copy(phase = Phase.LISTENING) }
+            is LiveEvent.Transcript -> {
+                if (ev.fromUser) {
+                    liveUser.append(ev.text)
+                    _ui.update { it.copy(userText = liveUser.toString().trim()) }
+                } else {
+                    liveReply.append(ev.text)
+                    val text = liveReply.toString().trim()
+                    _ui.update { it.copy(replyText = text, emotion = Emotion.guess(text)) }
+                }
+            }
+            is LiveEvent.Failure -> _ui.update { it.copy(error = ev.message) }
+            is LiveEvent.Closed -> _ui.update { it.copy(phase = Phase.IDLE, micOn = false) }
         }
     }
 
     fun stop() {
         listenJob?.cancel()
         listenJob = null
+        stopLive()
         engine.stop()
         tts.stop()
         stopPlayback()
@@ -255,6 +344,15 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun stopLive() {
+        try { pcmStreamer?.stop() } catch (_: Throwable) {}
+        pcmStreamer = null
+        try { liveSession?.close() } catch (_: Throwable) {}
+        liveSession = null
+        try { pcmPlayer?.stop() } catch (_: Throwable) {}
+        pcmPlayer = null
+    }
+
     private fun stopPlayback() {
         playbackJob?.cancel()
         playbackJob = null
@@ -315,6 +413,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
         engine.stop()
         tts.shutdown()
+        stopLive()
         stopPlayback()
     }
 }
