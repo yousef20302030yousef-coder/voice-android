@@ -145,7 +145,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun liveCredential(): Triple<String, Boolean, String>? {
         if (cfg.geminiKey.isNotBlank()) return Triple(cfg.geminiKey, false, cfg.liveModel.ifBlank { "gemini-4-live" })
-        return backend.liveToken()
+        return backend.liveCredential()
     }
 
     private fun onLiveEvent(ev: LiveEvent, player: PcmPlayer) {

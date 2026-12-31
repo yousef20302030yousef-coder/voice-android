@@ -131,34 +131,46 @@ class Backend(private val cfg: Cfg) {
 
 
     /**
-     * Asks the backend for a short-lived Live API token, so the Gemini key never
-     * lives on the phone. Returns (credential, isEphemeralToken, model) or null.
+     * Asks the backend for the Gemini credential at session start, so the key is
+     * never stored in the app. Tries the key route first, then the token route.
+     * Returns (credential, isAccessToken, model) or null.
      */
-    suspend fun liveToken(): Triple<String, Boolean, String>? = withContext(Dispatchers.IO) {
-        try {
-            val body = JSONObject().put("model", "gemini-4-live").toString()
-            val req = Request.Builder().url(url(cfg.livePath.ifBlank { "/api/live-token" }))
-                .header("x-app-pass", cfg.pass)
-                .post(body.toRequestBody(json))
-                .build()
-            client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return@withContext null
-                val text = res.body?.string().orEmpty()
-                val o = try { JSONObject(text) } catch (t: Throwable) { return@withContext null }
-                val token = firstNonBlank(
-                    o.optString("token", ""),
-                    o.optString("access_token", ""),
-                    o.optString("accessToken", ""),
-                    o.optString("name", ""),
-                    o.optString("key", ""),
-                )
-                if (token.isBlank()) return@withContext null
-                val model = o.optString("model", "gemini-4-live").ifBlank { "gemini-4-live" }
-                Triple(token, true, model)
+    suspend fun liveCredential(): Triple<String, Boolean, String>? = withContext(Dispatchers.IO) {
+        val paths = listOf(cfg.livePath, "/api/live-key", "/api/live-token")
+            .filter { it.isNotBlank() }
+            .distinct()
+        for (path in paths) {
+            try {
+                val body = JSONObject().put("model", cfg.liveModel).toString()
+                val req = Request.Builder().url(url(path))
+                    .header("x-app-pass", cfg.pass)
+                    .post(body.toRequestBody(json))
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) return@use
+                    val text = res.body?.string().orEmpty()
+                    val o = try { JSONObject(text) } catch (t: Throwable) { return@use }
+                    val model = o.optString("model", cfg.liveModel).ifBlank { cfg.liveModel }
+                    val key = firstNonBlank(
+                        o.optString("key", ""),
+                        o.optString("apiKey", ""),
+                        o.optString("geminiKey", ""),
+                        o.optString("api_key", ""),
+                    )
+                    if (key.isNotBlank()) return@withContext Triple(key, false, model)
+                    val token = firstNonBlank(
+                        o.optString("access_token", ""),
+                        o.optString("accessToken", ""),
+                        o.optString("token", ""),
+                        o.optString("name", ""),
+                    )
+                    if (token.isNotBlank()) return@withContext Triple(token, true, model)
+                }
+            } catch (t: Throwable) {
+                // try the next path
             }
-        } catch (t: Throwable) {
-            null
         }
+        null
     }
 
     private fun firstNonBlank(vararg values: String): String = values.firstOrNull { it.isNotBlank() } ?: ""

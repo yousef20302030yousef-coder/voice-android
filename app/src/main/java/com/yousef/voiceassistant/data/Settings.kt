@@ -10,7 +10,7 @@ data class Cfg(
     val ttsMode: String = "auto", // auto | device | server
     val ttsPath: String = "/api/tts-chunk",
     val liveMode: Boolean = true,
-    val livePath: String = "/api/live-token",
+    val livePath: String = "/api/live-key",
     val liveModel: String = "gemini-4-live",
     val search: Boolean = false,
     val language: String = "ar-EG",
@@ -32,7 +32,7 @@ class Settings(ctx: Context) {
         ttsMode = sp.getString("ttsMode", "auto") ?: "auto",
         ttsPath = sp.getString("ttsPath", "/api/tts-chunk") ?: "/api/tts-chunk",
         liveMode = sp.getBoolean("liveMode", true),
-        livePath = sp.getString("livePath", "/api/live-token") ?: "/api/live-token",
+        livePath = sp.getString("livePath", "/api/live-key") ?: "/api/live-key",
         liveModel = sp.getString("liveModel", "gemini-4-live") ?: "gemini-4-live",
         search = sp.getBoolean("search", false),
         language = sp.getString("language", "ar-EG") ?: "ar-EG",
