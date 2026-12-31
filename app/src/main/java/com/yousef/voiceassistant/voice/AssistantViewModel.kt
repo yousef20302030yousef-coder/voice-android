@@ -412,7 +412,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun simulateLive(): Boolean {
-        val credential = liveCredential() ?: return false
+        val credential = liveCredential()
+        if (credential == null) {
+            Log.i("SIMULATE", "SIMULATE live no_credential")
+            return false
+        }
         val t0 = System.currentTimeMillis()
         var firstAudio = 0L
         var totalBytes = 0
@@ -452,10 +456,14 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                     Log.i("SIMULATE", "SIMULATE live FAIL " + ev.message)
                     done.complete(Unit)
                 }
-                is LiveEvent.Closed -> done.complete(Unit)
+                is LiveEvent.Closed -> {
+                    Log.i("SIMULATE", "SIMULATE live closed code=" + ev.code + " reason=" + ev.reason)
+                    done.complete(Unit)
+                }
             }
         }
         val connected = sess.connect()
+        Log.i("SIMULATE", "SIMULATE live connect=" + connected)
         if (!connected) {
             sess.close()
             player.stop()

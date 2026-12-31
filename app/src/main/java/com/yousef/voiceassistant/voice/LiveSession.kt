@@ -119,11 +119,13 @@ class LiveSession(
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            Log.i("LIVE", "socket failure: " + t.message + " http=" + (response?.code ?: 0))
             if (!ready.isCompleted) ready.complete(false)
             onEvent(LiveEvent.Failure(t.message ?: "socket_failed"))
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            Log.i("LIVE", "socket closed " + code + " " + reason)
             if (!ready.isCompleted) ready.complete(false)
             onEvent(LiveEvent.Closed(code, reason))
         }
