@@ -1,0 +1,235 @@
+package com.yousef.voiceassistant.voice
+
+import android.app.Application
+import android.media.MediaPlayer
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.yousef.voiceassistant.audio.AudioEngine
+import com.yousef.voiceassistant.audio.AudioEvent
+import com.yousef.voiceassistant.audio.Wav
+import com.yousef.voiceassistant.data.Cfg
+import com.yousef.voiceassistant.data.Emotion
+import com.yousef.voiceassistant.data.Settings
+import com.yousef.voiceassistant.net.Backend
+import com.yousef.voiceassistant.net.ChatReply
+import com.yousef.voiceassistant.net.GeminiBrain
+import com.yousef.voiceassistant.net.Msg
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+
+enum class Phase { IDLE, LISTENING, TRANSCRIBING, THINKING, SPEAKING, ERROR }
+
+data class UiState(
+    val phase: Phase = Phase.IDLE,
+    val emotion: Emotion = Emotion.CALM,
+    val level: Float = 0f,
+    val userText: String = "",
+    val replyText: String = "",
+    val error: String? = null,
+    val micOn: Boolean = false,
+    val latencyMs: Long = 0,
+    val selftest: String = "",
+)
+
+class AssistantViewModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = Settings(app)
+    private val _ui = MutableStateFlow(UiState())
+    val ui: StateFlow<UiState> = _ui.asStateFlow()
+
+    private val engine = AudioEngine()
+    private val tts = DeviceTts(app)
+    private var cfg: Cfg = prefs.load()
+    private var backend: Backend = Backend(cfg)
+    private var listenJob: Job? = null
+    private val history = mutableListOf<Msg>()
+    private var busy = false
+    private var speaking = false
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) { backend.health() }
+        viewModelScope.launch { tts.prepare(cfg.language) }
+    }
+
+    fun currentCfg(): Cfg = cfg
+
+    fun saveCfg(new: Cfg) {
+        cfg = new.copy(baseUrl = new.baseUrl.trim().trimEnd('/'))
+        prefs.save(cfg)
+        backend = Backend(cfg)
+        viewModelScope.launch { tts.prepare(cfg.language) }
+    }
+
+    fun start() {
+        if (listenJob != null) return
+        _ui.update { it.copy(micOn = true, phase = Phase.LISTENING, error = null) }
+        engine.start(viewModelScope)
+        listenJob = viewModelScope.launch {
+            engine.stream.collect { ev -> handle(ev) }
+        }
+    }
+
+    fun stop() {
+        listenJob?.cancel()
+        listenJob = null
+        engine.stop()
+        tts.stop()
+        speaking = false
+        _ui.update { it.copy(micOn = false, phase = Phase.IDLE, level = 0f) }
+    }
+
+    fun onPermissionDenied() {
+        _ui.update { it.copy(phase = Phase.ERROR, error = "محتاج إذن المايك عشان أسمعك") }
+    }
+
+    private suspend fun handle(e: AudioEvent) {
+        when (e) {
+            is AudioEvent.Level -> if (!speaking) _ui.update { it.copy(level = e.norm) }
+            is AudioEvent.SpeechStart -> if (speaking) interrupt()
+            is AudioEvent.Utterance -> if (!busy) process(e.pcm)
+            is AudioEvent.Failure -> _ui.update { it.copy(phase = Phase.ERROR, error = e.message) }
+        }
+    }
+
+    private fun interrupt() {
+        speaking = false
+        engine.setSpeakingGate(false)
+        tts.stop()
+        _ui.update { it.copy(phase = Phase.LISTENING, emotion = Emotion.CALM) }
+    }
+
+    private suspend fun process(pcm: ByteArray) {
+        if (busy) return
+        busy = true
+        val started = System.currentTimeMillis()
+        try {
+            _ui.update { it.copy(phase = Phase.TRANSCRIBING, userText = "", error = null, level = 0f) }
+            val wav = Wav.encode(pcm, 16000)
+            val text = withContext(Dispatchers.IO) { backend.stt(wav) }.trim()
+            if (text.isBlank()) {
+                _ui.update { it.copy(phase = Phase.LISTENING) }
+                return
+            }
+            _ui.update { it.copy(userText = text) }
+            history.add(Msg("user", text))
+            _ui.update { it.copy(phase = Phase.THINKING, emotion = Emotion.THINKING) }
+
+            val reply = brain(text)
+            history.add(Msg("assistant", reply.reply))
+            while (history.size > 10) history.removeAt(0)
+
+            _ui.update {
+                it.copy(
+                    replyText = reply.reply,
+                    emotion = reply.emotion,
+                    phase = Phase.SPEAKING,
+                    latencyMs = System.currentTimeMillis() - started,
+                )
+            }
+            speaking = true
+            engine.setSpeakingGate(true)
+            speak(reply)
+        } catch (t: Throwable) {
+            _ui.update {
+                it.copy(
+                    phase = Phase.LISTENING,
+                    emotion = Emotion.SAD,
+                    error = friendly(t),
+                )
+            }
+        } finally {
+            speaking = false
+            engine.setSpeakingGate(false)
+            if (_ui.value.phase == Phase.SPEAKING) {
+                _ui.update { it.copy(phase = Phase.LISTENING, emotion = Emotion.CALM) }
+            }
+            busy = false
+        }
+    }
+
+    private suspend fun brain(userText: String): ChatReply {
+        if (cfg.geminiKey.isNotBlank()) {
+            try {
+                return GeminiBrain(cfg.geminiKey, cfg.geminiModel).chat(history.toList())
+            } catch (t: Throwable) {
+                // fall back to the backend so a bad key never blocks the conversation
+            }
+        }
+        return backend.chat(history.toList(), cfg.search)
+    }
+
+    private suspend fun speak(reply: ChatReply) {
+        if (cfg.ttsMode == "server") {
+            val audio = try {
+                withContext(Dispatchers.IO) { backend.tts(reply.reply, reply.emotion) }
+            } catch (t: Throwable) {
+                null
+            }
+            if (audio != null && playWav(audio)) return
+        }
+        tts.prepare(cfg.language)
+        tts.speak(reply.reply)
+    }
+
+    private suspend fun playWav(bytes: ByteArray): Boolean {
+        val file = File(getApplication<Application>().cacheDir, "reply_${System.currentTimeMillis()}.wav")
+        return try {
+            file.writeBytes(bytes)
+            withContext(Dispatchers.Main) {
+                val player = MediaPlayer()
+                val done = CompletableDeferred<Unit>()
+                player.setDataSource(file.absolutePath)
+                player.setOnCompletionListener { done.complete(Unit) }
+                player.setOnErrorListener { _, _, _ -> done.complete(Unit); true }
+                player.prepare()
+                player.start()
+                withTimeoutOrNull(120_000) { done.await() }
+                try { player.release() } catch (_: Throwable) {}
+                true
+            }
+        } catch (t: Throwable) {
+            false
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun friendly(t: Throwable): String = when {
+        t.message?.contains("_http_401") == true -> "كلمة السر غلط، افتح الإعدادات"
+        t.message?.startsWith("stt_") == true -> "مش قادر أفهم الصوت، جرب تاني"
+        else -> "في مشكلة في الاتصال: " + (t.message ?: "unknown")
+    }
+
+    /** Runs the checks the CI smoke test looks for in logcat. */
+    fun selfTest() {
+        viewModelScope.launch {
+            val lines = StringBuilder()
+            var pass = true
+            val h = withContext(Dispatchers.IO) { backend.health() }
+            if (h) lines.append("backend_health_ok ") else { lines.append("backend_health_FAIL "); pass = false }
+            val ttsOk = tts.prepare(cfg.language)
+            if (ttsOk) lines.append("tts_ok ") else { lines.append("tts_FAIL "); pass = false }
+            val wavOk = Wav.encode(ByteArray(320), 16000).size == 364
+            if (wavOk) lines.append("wav_ok ") else { lines.append("wav_FAIL "); pass = false }
+            lines.append("base=").append(cfg.baseUrl)
+            val verdict = if (pass) "SELFTEST PASS" else "SELFTEST FAIL"
+            Log.i("SELFTEST", "$verdict $lines")
+            _ui.update { it.copy(selftest = "$verdict $lines") }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        engine.stop()
+        tts.shutdown()
+    }
+}
