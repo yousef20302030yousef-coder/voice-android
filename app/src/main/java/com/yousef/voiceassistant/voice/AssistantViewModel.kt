@@ -227,6 +227,34 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** CI smoke test hook: runs one full turn from text, skipping the microphone. */
+    fun simulate() {
+        viewModelScope.launch {
+            if (busy) return@launch
+            busy = true
+            val started = System.currentTimeMillis()
+            try {
+                val userText = "عرفني بنفسك في جملة قصيرة"
+                _ui.update { it.copy(phase = Phase.THINKING, userText = userText, emotion = Emotion.THINKING) }
+                history.add(Msg("user", userText))
+                val reply = brain(userText)
+                history.add(Msg("assistant", reply.reply))
+                Log.i("SIMULATE", "SIMULATE reply=\"" + reply.reply + "\" emotion=" + reply.emotion.id +
+                    " ms=" + (System.currentTimeMillis() - started))
+                _ui.update { it.copy(replyText = reply.reply, emotion = reply.emotion, phase = Phase.SPEAKING) }
+                speaking = true
+                speak(reply)
+                Log.i("SIMULATE", "SIMULATE spoken_ok")
+            } catch (t: Throwable) {
+                Log.i("SIMULATE", "SIMULATE FAIL " + (t.message ?: t.toString()))
+            } finally {
+                speaking = false
+                busy = false
+                _ui.update { it.copy(phase = Phase.LISTENING) }
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         engine.stop()

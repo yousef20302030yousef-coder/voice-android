@@ -76,7 +76,11 @@ jobs:
             adb shell input tap 540 1500
             sleep 3
             adb exec-out screencap -p > shot_after_tap.png
-            adb logcat -d -s SELFTEST:* > selftest.log
+            adb shell am force-stop com.yousef.voiceassistant
+            adb shell am start -n com.yousef.voiceassistant/.MainActivity --ez simulate true
+            sleep 14
+            adb exec-out screencap -p > shot_reply.png
+            adb logcat -d -s SELFTEST:* SIMULATE:* > selftest.log
             cat selftest.log
 
       - name: Upload emulator evidence
@@ -87,6 +91,7 @@ jobs:
           path: |
             shot_main.png
             shot_after_tap.png
+            shot_reply.png
             selftest.log
 
   release:
@@ -99,14 +104,14 @@ jobs:
           path: apk
 
       - name: Rename APK
-        run: cp apk/app-debug.apk apk/VoiceAssistant-v1.0.0.apk
+        run: cp apk/app-debug.apk apk/VoiceAssistant-v1.0.1.apk
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: المساعد الصوتي v1.0.0
+          tag_name: v1.0.1
+          name: المساعد الصوتي v1.0.1
           body: |
             تطبيق أندرويد أصلي للمساعد الصوتي: مايك مفتوح باستمرار، مقاطعة، وجه متحرك، ورد صوتي.
             التطبيق مش موقّع بمفتاح إصدار، فالتثبيت محتاج السماح بالتثبيت من مصدر غير معروف.
-          files: apk/VoiceAssistant-v1.0.0.apk
+          files: apk/VoiceAssistant-v1.0.1.apk

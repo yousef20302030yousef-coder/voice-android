@@ -21,7 +21,7 @@ import kotlin.math.sin
 
 private data class Palette(
     val top: Color,
-    val mid: Color,
+    val topMid: Color,
     val low: Color,
     val bottom: Color,
     val glow: Color,
@@ -29,25 +29,27 @@ private data class Palette(
 
 private fun palette(e: Emotion): Palette = when (e) {
     Emotion.CALM -> Palette(
-        Color(0xFF6FB6F5), Color(0xFFFFFFFF), Color(0xFFDCEBFF), Color(0xFF9FC4EE), Color(0xFF7FC0F8),
+        Color(0xFF5F97E0), Color(0xFFA8CBF4), Color(0xFFDDEAFA), Color(0xFFA9C6EC), Color(0xFF8CC3F5),
     )
     Emotion.HAPPY -> Palette(
-        Color(0xFF7FD1FF), Color(0xFFFFFFFF), Color(0xFFFFE7C2), Color(0xFFA8C9F0), Color(0xFFFFD9A0),
+        Color(0xFF5AA9E8), Color(0xFFB7DBF7), Color(0xFFFFEBD2), Color(0xFFD9C6A8), Color(0xFFFFD79A),
     )
     Emotion.EXCITED -> Palette(
-        Color(0xFF5FC8FF), Color(0xFFEAFBFF), Color(0xFFFFF1D6), Color(0xFF8FD0F5), Color(0xFF8FE3FF),
+        Color(0xFF4FB6F2), Color(0xFFA6E0FA), Color(0xFFE6F9FF), Color(0xFF8FD0F0), Color(0xFF7FE0FF),
     )
     Emotion.SAD -> Palette(
-        Color(0xFF5A7FA8), Color(0xFFC9D6E6), Color(0xFF93A7C0), Color(0xFF6D86A4), Color(0xFF7C99B8),
+        Color(0xFF4A6C90), Color(0xFF9FB4CB), Color(0xFFC9D6E4), Color(0xFF7C93AB), Color(0xFF6C87A3),
     )
     Emotion.THINKING -> Palette(
-        Color(0xFF8FA8F5), Color(0xFFF2F5FF), Color(0xFFDDE4FF), Color(0xFF9DB0E8), Color(0xFFA9B8FF),
+        Color(0xFF6E86D6), Color(0xFFAFBDF2), Color(0xFFE3E8FF), Color(0xFF98A6DE), Color(0xFF9AA8F0),
     )
 }
 
 /**
- * The gradient sphere from the reference shot. It breathes slowly, swells with
- * the live microphone level, and follows a speech-shaped envelope while talking.
+ * The gradient sphere from the reference shot: deep blue at the top, a bright
+ * white band across the middle, pale blue at the bottom. It breathes slowly,
+ * swells with the live microphone level, and follows a speech-shaped envelope
+ * while the assistant is talking.
  */
 @Composable
 fun Orb(
@@ -84,47 +86,78 @@ fun Orb(
 
     Canvas(modifier) {
         val c = Offset(size.width / 2f, size.height / 2f)
-        val base = size.minDimension / 2f * 0.92f
+        val base = size.minDimension / 2f * 0.94f
         val r = base * breath * (1f + amp * 0.05f)
 
+        // soft halo
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(pal.glow.copy(alpha = 0.20f + 0.30f * amp), Color.Transparent),
+                colors = listOf(pal.glow.copy(alpha = 0.16f + 0.26f * amp), Color.Transparent),
                 center = c,
-                radius = r * 1.5f,
+                radius = r * 1.45f,
             ),
-            radius = r * 1.5f,
+            radius = r * 1.45f,
             center = c,
         )
 
+        // body: vertical sky gradient, exactly like the reference sphere
+        drawCircle(
+            brush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to pal.top,
+                    0.26f to pal.topMid,
+                    0.48f to Color.White,
+                    0.58f to Color.White,
+                    0.80f to pal.low,
+                    1.00f to pal.bottom,
+                ),
+                startY = c.y - r,
+                endY = c.y + r,
+            ),
+            radius = r,
+            center = c,
+        )
+
+        // top-left light source
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color.White.copy(alpha = 0.85f), Color.Transparent),
+                center = Offset(c.x - r * 0.34f, c.y - r * 0.42f),
+                radius = r * 0.80f,
+            ),
+            radius = r,
+            center = c,
+        )
+
+        // edge shading so it reads as a sphere, not a flat disc
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
-                    0.00f to pal.top,
-                    0.40f to pal.mid,
-                    0.74f to pal.low,
-                    1.00f to pal.bottom,
+                    0.62f to Color.Transparent,
+                    1.00f to pal.bottom.copy(alpha = 0.45f),
                 ),
-                center = Offset(c.x - r * 0.06f, c.y - r * 0.32f),
-                radius = r * 1.62f,
+                center = c,
+                radius = r,
             ),
             radius = r,
             center = c,
         )
 
+        // rim
         drawCircle(
-            color = Color.White.copy(alpha = 0.10f + 0.12f * amp),
+            color = Color.White.copy(alpha = 0.16f + 0.14f * amp),
             radius = r,
             center = c,
-            style = Stroke(width = r * 0.022f),
+            style = Stroke(width = r * 0.018f),
         )
 
+        // level ring
         if (amp > 0.03f) {
             drawCircle(
-                color = pal.top.copy(alpha = 0.30f * amp),
-                radius = r * (1.04f + amp * 0.30f),
+                color = pal.glow.copy(alpha = 0.28f * amp),
+                radius = r * (1.03f + amp * 0.26f),
                 center = c,
-                style = Stroke(width = r * 0.014f),
+                style = Stroke(width = r * 0.012f),
             )
         }
     }

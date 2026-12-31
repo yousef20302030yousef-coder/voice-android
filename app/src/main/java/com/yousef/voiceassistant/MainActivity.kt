@@ -26,5 +26,8 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra("selftest", false) == true) {
             vm.selfTest()
         }
+        if (intent?.getBooleanExtra("simulate", false) == true) {
+            vm.simulate()
+        }
     }
 }

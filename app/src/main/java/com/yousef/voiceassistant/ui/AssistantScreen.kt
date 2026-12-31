@@ -115,7 +115,7 @@ fun AssistantScreen(vm: AssistantViewModel) {
                     level = ui.level,
                     speaking = ui.phase == Phase.SPEAKING,
                     modifier = Modifier
-                        .fillMaxWidth(0.82f)
+                        .fillMaxWidth(0.76f)
                         .aspectRatio(1f),
                 )
             }
