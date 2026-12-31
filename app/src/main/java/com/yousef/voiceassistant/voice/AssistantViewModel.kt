@@ -12,21 +12,17 @@ import com.yousef.voiceassistant.data.Cfg
 import com.yousef.voiceassistant.data.Emotion
 import com.yousef.voiceassistant.data.Settings
 import com.yousef.voiceassistant.net.Backend
-import com.yousef.voiceassistant.net.ChatReply
-import com.yousef.voiceassistant.net.GeminiBrain
 import com.yousef.voiceassistant.net.Msg
 import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -56,10 +52,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private var cfg: Cfg = prefs.load()
     private var backend: Backend = Backend(cfg)
     private var listenJob: Job? = null
+    private var playbackJob: Job? = null
+    private var chatJob: Job? = null
     private val history = mutableListOf<Msg>()
     private var busy = false
     private var speaking = false
-    private var playbackJob: Job? = null
 
     @Volatile
     private var player: MediaPlayer? = null
@@ -93,6 +90,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         engine.stop()
         tts.stop()
         stopPlayback()
+        chatJob?.cancel()
         speaking = false
         _ui.update { it.copy(micOn = false, phase = Phase.IDLE, level = 0f) }
     }
@@ -110,11 +108,13 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Barge-in: the user started talking, so the assistant shuts up immediately. */
     private fun interrupt() {
         speaking = false
         engine.setSpeakingGate(false)
         tts.stop()
         stopPlayback()
+        chatJob?.cancel()
         _ui.update { it.copy(phase = Phase.LISTENING, emotion = Emotion.CALM) }
     }
 
@@ -123,9 +123,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         busy = true
         val started = System.currentTimeMillis()
         try {
-            _ui.update { it.copy(phase = Phase.TRANSCRIBING, userText = "", error = null, level = 0f) }
-            val wav = Wav.encode(pcm, 16000)
-            val text = withContext(Dispatchers.IO) { backend.stt(wav) }.trim()
+            _ui.update { it.copy(phase = Phase.TRANSCRIBING, userText = "", replyText = "", error = null, level = 0f) }
+            val text = withContext(Dispatchers.IO) { backend.stt(Wav.encode(pcm, 16000)) }.trim()
             if (text.isBlank()) {
                 _ui.update { it.copy(phase = Phase.LISTENING) }
                 return
@@ -133,29 +132,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(userText = text) }
             history.add(Msg("user", text))
             _ui.update { it.copy(phase = Phase.THINKING, emotion = Emotion.THINKING) }
-
-            val reply = brain(text)
-            history.add(Msg("assistant", reply.reply))
-            while (history.size > 10) history.removeAt(0)
-
-            _ui.update {
-                it.copy(
-                    replyText = reply.reply,
-                    emotion = reply.emotion,
-                    phase = Phase.SPEAKING,
-                    latencyMs = System.currentTimeMillis() - started,
-                )
-            }
-            speaking = true
-            engine.setSpeakingGate(true)
-            speak(reply)
+            runTurn(started)
         } catch (t: Throwable) {
             _ui.update {
-                it.copy(
-                    phase = Phase.LISTENING,
-                    emotion = Emotion.SAD,
-                    error = friendly(t),
-                )
+                it.copy(phase = Phase.LISTENING, emotion = Emotion.SAD, error = friendly(t))
             }
         } finally {
             speaking = false
@@ -167,60 +147,71 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun brain(userText: String): ChatReply {
-        if (cfg.geminiKey.isNotBlank()) {
+    /**
+     * One turn: stream the reply, and as soon as a sentence is complete hand it to
+     * speech, so audio starts before the model has finished writing.
+     */
+    private suspend fun runTurn(started: Long) {
+        val sentences = Channel<String>(Channel.UNLIMITED)
+        val splitter = SentenceSplitter()
+        var emotionNow = Emotion.CALM
+        var firstToken = true
+
+        chatJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                return GeminiBrain(cfg.geminiKey, cfg.geminiModel).chat(history.toList())
-            } catch (t: Throwable) {
-                // fall back to the backend so a bad key never blocks the conversation
+                val reply = backend.chatStream(history.toList(), cfg.search) { token ->
+                    if (firstToken) {
+                        firstToken = false
+                        _ui.update { it.copy(phase = Phase.SPEAKING, emotion = Emotion.THINKING) }
+                    }
+                    splitter.push(token) { s -> sentences.trySend(s) }
+                    _ui.update { it.copy(replyText = splitter.display()) }
+                }
+                emotionNow = reply.emotion
+                history.add(Msg("assistant", reply.reply))
+                while (history.size > 10) history.removeAt(0)
+                _ui.update { it.copy(replyText = reply.reply, emotion = reply.emotion) }
+            } finally {
+                splitter.flush { s -> sentences.trySend(s) }
+                sentences.close()
             }
         }
-        return backend.chat(history.toList(), cfg.search)
-    }
 
-    private suspend fun speak(reply: ChatReply) {
-        val sentences = splitSentences(reply.reply)
-        if (cfg.ttsMode == "device" || sentences.isEmpty()) {
-            speakOnDevice(reply.reply)
-            return
-        }
-        // auto: give the server one short window for the first sentence, then fall back to the device voice
-        val budget = if (cfg.ttsMode == "auto") 900L else 12_000L
-        val firstAudio = withTimeoutOrNull(budget) {
-            runCatching { backend.ttsChunk(sentences[0], reply.emotion) }.getOrNull()
-        }
-        if (firstAudio == null || firstAudio.isEmpty()) {
-            speakOnDevice(reply.reply)
-            return
-        }
-        playChunked(firstAudio, sentences.drop(1), reply.emotion)
-    }
-
-    private suspend fun speakOnDevice(text: String) {
-        tts.prepare(cfg.language)
-        tts.speak(text)
-    }
-
-    /** Plays the first sentence, then keeps fetching the rest while audio is already playing. */
-    private suspend fun playChunked(first: ByteArray, rest: List<String>, emotion: Emotion) {
-        val channel = Channel<ByteArray>(Channel.UNLIMITED)
-        val fetchJob = viewModelScope.launch(Dispatchers.IO) {
-            channel.send(first)
-            for (s in rest) {
-                if (!isActive) break
-                val bytes = runCatching { backend.ttsChunk(s, emotion) }.getOrNull() ?: continue
-                channel.send(bytes)
+        playbackJob = viewModelScope.launch(Dispatchers.IO) {
+            speaking = true
+            engine.setSpeakingGate(true)
+            var deviceMode = cfg.ttsMode == "device"
+            var first = true
+            try {
+                for (s in sentences) {
+                    if (deviceMode) {
+                        tts.prepare(cfg.language)
+                        tts.speak(s)
+                        continue
+                    }
+                    val budget = if (first && cfg.ttsMode == "auto") 900L else 12_000L
+                    val audio = withTimeoutOrNull(budget) {
+                        runCatching { backend.ttsChunk(s, emotionNow) }.getOrNull()
+                    }
+                    if (audio == null || audio.isEmpty()) {
+                        deviceMode = true
+                        tts.prepare(cfg.language)
+                        tts.speak(s)
+                        continue
+                    }
+                    first = false
+                    if (!playFile(audio)) break
+                }
+            } finally {
+                speaking = false
+                engine.setSpeakingGate(false)
             }
-            channel.close()
         }
-        playbackJob = fetchJob
-        try {
-            for (audio in channel) {
-                if (!playFile(audio)) break
-            }
-        } finally {
-            fetchJob.cancel()
-        }
+
+        chatJob?.join()
+        playbackJob?.join()
+        if (started > 0) _ui.update { it.copy(latencyMs = System.currentTimeMillis() - started) }
+        _ui.update { it.copy(phase = Phase.LISTENING, emotion = Emotion.CALM) }
     }
 
     private suspend fun playFile(bytes: ByteArray): Boolean {
@@ -262,22 +253,6 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         try { p?.release() } catch (_: Throwable) {}
     }
 
-    /** Splits a reply into speakable sentences so the first one can start early. */
-    private fun splitSentences(text: String): List<String> {
-        val parts = text.split(Regex("(?<=[.!?؟،\n])\\s+"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        val out = ArrayList<String>()
-        for (p in parts) {
-            if (out.isNotEmpty() && out.last().length < 24) {
-                out[out.size - 1] = out.last() + " " + p
-            } else {
-                out.add(p)
-            }
-        }
-        return out.take(12)
-    }
-
     private fun friendly(t: Throwable): String = when {
         t.message?.contains("_http_401") == true -> "كلمة السر غلط، افتح الإعدادات"
         t.message?.startsWith("stt_") == true -> "مش قادر أفهم الصوت، جرب تاني"
@@ -310,20 +285,15 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             val started = System.currentTimeMillis()
             try {
                 val userText = "عرفني بنفسك في جملة قصيرة"
-                _ui.update { it.copy(phase = Phase.THINKING, userText = userText, emotion = Emotion.THINKING) }
+                _ui.update { it.copy(phase = Phase.THINKING, userText = userText, replyText = "", emotion = Emotion.THINKING) }
                 history.add(Msg("user", userText))
-                val reply = brain(userText)
-                history.add(Msg("assistant", reply.reply))
-                Log.i("SIMULATE", "SIMULATE reply=\"" + reply.reply + "\" emotion=" + reply.emotion.id +
+                runTurn(started)
+                Log.i("SIMULATE", "SIMULATE reply=\"" + _ui.value.replyText + "\" emotion=" + _ui.value.emotion.id +
                     " ms=" + (System.currentTimeMillis() - started))
-                _ui.update { it.copy(replyText = reply.reply, emotion = reply.emotion, phase = Phase.SPEAKING) }
-                speaking = true
-                speak(reply)
                 Log.i("SIMULATE", "SIMULATE spoken_ok")
             } catch (t: Throwable) {
                 Log.i("SIMULATE", "SIMULATE FAIL " + (t.message ?: t.toString()))
             } finally {
-                speaking = false
                 busy = false
                 _ui.update { it.copy(phase = Phase.LISTENING) }
             }
@@ -334,5 +304,6 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
         engine.stop()
         tts.shutdown()
+        stopPlayback()
     }
 }

@@ -66,6 +66,69 @@ class Backend(private val cfg: Cfg) {
         }
     }
 
+
+    /**
+     * Streams a reply from the backend. The current deployment answers /api/chat with
+     * server-sent events (token, then done); older builds answered with one JSON object.
+     * Both shapes are accepted here.
+     */
+    suspend fun chatStream(history: List<Msg>, search: Boolean, onToken: (String) -> Unit): ChatReply =
+        withContext(Dispatchers.IO) {
+            val arr = JSONArray()
+            history.forEach { m -> arr.put(JSONObject().put("role", m.role).put("content", m.content)) }
+            val body = JSONObject().put("messages", arr).put("search", search).toString()
+            val req = Request.Builder().url(url("/api/chat"))
+                .header("x-app-pass", cfg.pass)
+                .post(body.toRequestBody(json))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) throw BackendException("chat_http_" + res.code)
+                val source = res.body?.source() ?: throw BackendException("chat_empty")
+                val contentType = res.header("content-type").orEmpty()
+                if (!contentType.contains("event-stream")) {
+                    val text = source.readUtf8()
+                    val o = JSONObject(text)
+                    val reply = o.optString("reply", "")
+                    if (reply.isBlank()) throw BackendException("chat_empty")
+                    onToken(reply)
+                    return@withContext ChatReply(reply, Emotion.from(o.optString("emotion", "calm")), emptyList())
+                }
+                val acc = StringBuilder()
+                var finalReply = ""
+                var emotion = "calm"
+                val sources = ArrayList<String>()
+                while (true) {
+                    val line = source.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val payload = line.removePrefix("data:").trim()
+                    if (payload.isEmpty() || payload == "[DONE]") continue
+                    val o = try { JSONObject(payload) } catch (t: Throwable) { continue }
+                    when (o.optString("type")) {
+                        "token" -> {
+                            val t = o.optString("text", "")
+                            if (t.isNotEmpty()) {
+                                acc.append(t)
+                                onToken(t)
+                            }
+                        }
+                        "done" -> {
+                            finalReply = o.optString("reply", "")
+                            emotion = o.optString("emotion", "calm")
+                            val s = o.optJSONArray("sources")
+                            if (s != null) for (i in 0 until s.length()) {
+                                val u = s.optJSONObject(i)?.optString("url", "").orEmpty()
+                                if (u.isNotBlank()) sources.add(u)
+                            }
+                        }
+                    }
+                }
+                val cleaned = acc.toString().replace(Regex("\\[\\[emotion:[a-z]+\\]\\]"), "").trim()
+                val reply = if (finalReply.isNotBlank()) finalReply else cleaned
+                if (reply.isBlank()) throw BackendException("chat_empty")
+                ChatReply(reply, Emotion.from(emotion), sources)
+            }
+        }
+
     suspend fun stt(wav: ByteArray): String = withContext(Dispatchers.IO) {
         val b64 = android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)
         val body = JSONObject().put("audio", b64).put("mime", "audio/wav").toString()
