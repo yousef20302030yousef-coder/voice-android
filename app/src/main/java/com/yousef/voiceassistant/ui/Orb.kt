@@ -29,7 +29,7 @@ private data class Palette(
 
 private fun palette(e: Emotion): Palette = when (e) {
     Emotion.CALM -> Palette(
-        Color(0xFF5F97E0), Color(0xFFA8CBF4), Color(0xFFDDEAFA), Color(0xFFA9C6EC), Color(0xFF8CC3F5),
+        Color(0xFF4E8BD8), Color(0xFF9CC6F2), Color(0xFFD6E7FA), Color(0xFF9FC0EA), Color(0xFF8CC3F5),
     )
     Emotion.HAPPY -> Palette(
         Color(0xFF5AA9E8), Color(0xFFB7DBF7), Color(0xFFFFEBD2), Color(0xFFD9C6A8), Color(0xFFFFD79A),
@@ -105,9 +105,9 @@ fun Orb(
             brush = Brush.verticalGradient(
                 colorStops = arrayOf(
                     0.00f to pal.top,
-                    0.26f to pal.topMid,
-                    0.48f to Color.White,
-                    0.58f to Color.White,
+                    0.22f to pal.topMid,
+                    0.44f to Color.White,
+                    0.56f to Color.White,
                     0.80f to pal.low,
                     1.00f to pal.bottom,
                 ),
@@ -121,9 +121,9 @@ fun Orb(
         // top-left light source
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color.White.copy(alpha = 0.85f), Color.Transparent),
-                center = Offset(c.x - r * 0.34f, c.y - r * 0.42f),
-                radius = r * 0.80f,
+                colors = listOf(Color.White.copy(alpha = 0.42f), Color.Transparent),
+                center = Offset(c.x - r * 0.36f, c.y - r * 0.46f),
+                radius = r * 0.62f,
             ),
             radius = r,
             center = c,
@@ -134,7 +134,7 @@ fun Orb(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
                     0.62f to Color.Transparent,
-                    1.00f to pal.bottom.copy(alpha = 0.45f),
+                    1.00f to pal.bottom.copy(alpha = 0.32f),
                 ),
                 center = c,
                 radius = r,
