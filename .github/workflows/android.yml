@@ -104,14 +104,14 @@ jobs:
           path: apk
 
       - name: Rename APK
-        run: cp apk/app-debug.apk apk/VoiceAssistant-v1.2.2.apk
+        run: cp apk/app-debug.apk apk/VoiceAssistant-v1.2.3.apk
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.2
-          name: المساعد الصوتي v1.2.2
+          tag_name: v1.2.3
+          name: المساعد الصوتي v1.2.3
           body: |
             تطبيق أندرويد أصلي للمساعد الصوتي: مايك مفتوح باستمرار، مقاطعة، وجه متحرك، ورد صوتي.
             التطبيق مش موقّع بمفتاح إصدار، فالتثبيت محتاج السماح بالتثبيت من مصدر غير معروف.
-          files: apk/VoiceAssistant-v1.2.2.apk
+          files: apk/VoiceAssistant-v1.2.3.apk

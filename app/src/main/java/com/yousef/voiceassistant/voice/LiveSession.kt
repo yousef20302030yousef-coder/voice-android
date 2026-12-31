@@ -7,6 +7,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okio.ByteString
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
@@ -116,6 +117,11 @@ class LiveSession(
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             handle(text)
+        }
+
+        // the Live API delivers its server messages as binary frames
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            handle(bytes.utf8())
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
